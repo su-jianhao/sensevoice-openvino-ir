@@ -1,0 +1,9 @@
+.venv/
+work/
+models_out/
+ov_cache/
+__pycache__/
+*.xml
+*.bin
+*.blob
+*.tar.bz2
