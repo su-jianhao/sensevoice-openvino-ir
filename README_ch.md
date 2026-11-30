@@ -32,6 +32,10 @@
 | **`OpenVINO Q8 IR \| GPU`（Arc 130V）** | `THROUGHPUT`（`4` 并发） | `3.58 秒` / `1.02 秒` | **`5.33 秒`** | **333.27x** | 编译极快、支持 `ov_cache` 秒开（与 CPU 一致率 `99.15%`） |
 | **`OpenVINO Q8 IR \| GPU`（Arc 130V）** | `LATENCY`（`1` 并发） | `1.02 秒`（缓存） | `6.42 秒` | **276.47x** | 单请求最低延迟（单切片突发仅 `36.8 ms`） |
 | **`OpenVINO Q8 IR \| CPU`（228V）** | `THROUGHPUT`（`4` 并发） | `3.56 秒` / `1.67 秒` | `28.14 秒` | **63.11x** | 多流 CPU 备选（对比单流同步 `95.74 秒` / `18.55x`） |
+| *对照：`ONNX Runtime \| OpenVINO EP (NPU)`* | *FP32 ONNX（`ov 2025.4.1`）* | *`2.21 秒`（缓存）* | *`7.08 秒`* | *250.82x* | *免转 IR，但比原生 Q8 IR 慢 1.4 倍且绑定 `openvino==2025.4.x`* |
+| *对照：`ONNX Runtime \| OpenVINO EP (GPU)`* | *FP32 ONNX（`ov 2025.4.1`）* | *`12.79 秒`* | *`11.84 秒`* | *150.04x* | *优于 DirectML，但比原生 Q8 IR GPU 慢 2.2 倍* |
+| *对照：`ONNX Runtime \| DirectML (GPU)`* | *FP32 ONNX（`ort-dml 1.24.4`）* | *`2.35 秒`* | *`21.56 秒`* | *82.35x* | *仅支持 Arc 130V GPU（`device_id=0`）；实测 DirectML 在本机不支持 Intel NPU* |
+| *对照：`ONNX Runtime \| CPU`* | *FP32 ONNX* | *`2.05 秒`* | *`89.22 秒`* | *19.90x* | *—* |
 
 > **调优关键说明**：若只用单线程同步 `req.infer` 逐片推理，NPU / GPU / CPU 分别为 `94.33x`（`18.83 秒`）、`77.49x`（`22.91 秒`）与 `18.55x`（`95.74 秒`）；改用 `PERFORMANCE_HINT="THROUGHPUT"` + `AsyncInferQueue`（NPU 同时启用 `NPU_TURBO=True`）后，三个设备的吞吐量全部提升 **3.4 倍–4.3 倍**。`Q8` 与 `FP16` 在 NPU 上的 Token 一致率达 `99.42%`。
 

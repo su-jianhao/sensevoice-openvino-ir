@@ -32,6 +32,10 @@ Test source audio: [`liveinlaEP_1`](https://archive.org/details/liveinlaEP_1) (*
 | **`OpenVINO Q8 IR \| GPU` (Arc 130V)** | `THROUGHPUT` (`4` reqs) | `3.58 s` / `1.02 s` | **`5.33 s`** | **333.27x** | Fast compile & instant `ov_cache` reload (`99.15%` token match vs CPU) |
 | **`OpenVINO Q8 IR \| GPU` (Arc 130V)** | `LATENCY` (`1` req) | `1.02 s` (cached) | `6.42 s` | **276.47x** | Lowest single-request latency (`36.8 ms` burst per 10s chunk) |
 | **`OpenVINO Q8 IR \| CPU` (228V)** | `THROUGHPUT` (`4` reqs) | `3.56 s` / `1.67 s` | `28.14 s` | **63.11x** | Multi-stream CPU fallback (vs `95.74 s` / `18.55x` single-stream sync) |
+| *Ref: `ONNX Runtime \| OpenVINO EP (NPU)`* | *FP32 ONNX (`ov 2025.4.1`)* | *`2.21 s` (cached)* | *`7.08 s`* | *250.82x* | *No IR conversion needed, but 1.4x slower than native Q8 IR and requires `openvino==2025.4.x`* |
+| *Ref: `ONNX Runtime \| OpenVINO EP (GPU)`* | *FP32 ONNX (`ov 2025.4.1`)* | *`12.79 s`* | *`11.84 s`* | *150.04x* | *Faster than DirectML, 2.2x slower than native Q8 IR GPU* |
+| *Ref: `ONNX Runtime \| DirectML (GPU)`* | *FP32 ONNX (`ort-dml 1.24.4`)* | *`2.35 s`* | *`21.56 s`* | *82.35x* | *Runs on Arc 130V GPU (`device_id=0`); DirectML does not support Intel NPU on this machine* |
+| *Ref: `ONNX Runtime \| CPU`* | *FP32 ONNX* | *`2.05 s`* | *`89.22 s`* | *19.90x* | *—* |
 
 > **Why `AsyncInferQueue` + `THROUGHPUT` matters**: Running `req.infer` synchronously one chunk at a time yielded `94.33x` on NPU (`18.83 s`), `77.49x` on GPU (`22.91 s`), and `18.55x` on CPU (`95.74 s`). Switching to `PERFORMANCE_HINT="THROUGHPUT"` + `AsyncInferQueue` (and `NPU_TURBO=True` on NPU) increased throughput by **3.4x–4.3x** across all three devices. Both `Q8` and `FP16` run cleanly on `NPU`, `GPU`, and `CPU` (`99.42%` Q8-vs-FP16 token agreement on NPU).
 
