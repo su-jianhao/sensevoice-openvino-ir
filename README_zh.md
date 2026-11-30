@@ -1,7 +1,9 @@
 # SenseVoiceSmall OpenVINO IR Converter (`Q8` / `FP16`)
 
-專為 **Intel CPU 與 Intel 內顯（UHD / Iris Xe / Arc）** 設計的 `SenseVoiceSmall` OpenVINO IR 轉換工具。  
-透過將原始 FP32 ONNX 模型重新轉為 **Weight-only `INT8_SYM` (`Q8`)** 或 **`FP16`** OpenVINO IR，讓無 NVIDIA 獨顯的低功耗主機也能穩定跑出 **20x～23x 即時速度**的中文語音辨識。
+[English](./README.md) | [简体中文](./README_ch.md)
+
+專為 **Intel CPU、Intel 內顯（UHD / Iris Xe / Arc）與 Intel NPU（AI Boost）** 設計的 `SenseVoiceSmall` OpenVINO IR 轉換工具。  
+透過將原始 FP32 ONNX 模型重新轉為 **Weight-only `INT8_SYM` (`Q8`)** 或 **`FP16`** OpenVINO IR，讓無 NVIDIA 獨顯的 Intel 筆電與低功耗主機也能穩定跑出 **20x～94x 即時速度**的中文語音辨識。
 
 ---
 
@@ -19,13 +21,27 @@
 | *對照：`FunASR GGUF Q8 \| Vulkan`* | *`244.1 MB`* | *免編譯* | *`36.56 秒`* | *9.12x* | *`llama.cpp` Vulkan 版（含 VAD 與標點）* |
 | *對照：`int8.onnx \| OpenVINO GPU`* | *`237 MB`* | *`104.35 秒`* | *`213.07 秒`* | *1.56x* | *CPU 動態量化算子在 Intel iGPU 上會嚴重降速* |
 
+### 延伸實測：Core Ultra 5 228V（CPU / Arc 130V 內顯 / AI Boost NPU）
+
+測試環境：`Intel Core Ultra 5 228V` + `Intel Arc 130V GPU (16GB)` + `Intel AI Boost (NPU)`、Windows 11、OpenVINO `2026.4.1`、NNCF `3.4.0`  
+測試來源音訊：[`liveinlaEP_1`](https://archive.org/details/liveinlaEP_1)（Internet Archive 中文 Podcast *「訪談LA！｜EP1數據分析師能吃嗎？到底在幹嘛？」*，`1775.74 秒` / `29.60 分鐘`，`44.1 kHz` 立體聲 MP3 轉為 `16 kHz` 單聲道 WAV，共 `178` 個 10 秒切片；`kaldi-native-fbank` + LFR 特徵提取耗時約 `1.8～2.4 秒`）
+
+| 模型與後端（`infer_sensevoice_ir.py`） | 模式（`AsyncInferQueue`） | 編譯時間（首次 / 快取） | 純推論耗時 | 速度倍率 | 說明 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`OpenVINO Q8 IR \| NPU`（AI Boost）** | `THROUGHPUT` + `NPU_TURBO`（`8` 並發） | `24.11 秒` / — | **`5.04 秒`** | **352.30x** | 最高持續吞吐（與 CPU Token 一致率 `99.57%`） |
+| **`OpenVINO Q8 IR \| GPU`（Arc 130V）** | `THROUGHPUT`（`4` 並發） | `3.58 秒` / `1.02 秒` | **`5.33 秒`** | **333.27x** | 編譯極快、支援 `ov_cache` 秒開（與 CPU 一致率 `99.15%`） |
+| **`OpenVINO Q8 IR \| GPU`（Arc 130V）** | `LATENCY`（`1` 並發） | `1.02 秒`（快取） | `6.42 秒` | **276.47x** | 單請求最低延遲（單切片突發僅 `36.8 ms`） |
+| **`OpenVINO Q8 IR \| CPU`（228V）** | `THROUGHPUT`（`4` 並發） | `3.56 秒` / `1.67 秒` | `28.14 秒` | **63.11x** | 多串流 CPU 備援（相較單串流同步 `95.74 秒` / `18.55x`） |
+
+> **調優關鍵說明**：若只用單執行緒同步 `req.infer` 逐片推論，NPU / GPU / CPU 分別為 `94.33x`（`18.83 秒`）、`77.49x`（`22.91 秒`）與 `18.55x`（`95.74 秒`）；改用 `PERFORMANCE_HINT="THROUGHPUT"` + `AsyncInferQueue`（NPU 同時啟用 `NPU_TURBO=True`）後，三個裝置的吞吐量全部提升 **3.4 倍～4.3 倍**。`Q8` 與 `FP16` 在 NPU 上的 Token 一致率達 `99.42%`。
+
 ### 為什麼不能直接用現成的 `int8.onnx` 跑 OpenVINO GPU？
 1. 社群常見的 `model.int8.onnx` 採用針對 CPU AVX2/VNNI 設計的動態量化算子（`DynamicQuantizeLinear` / `MatMulInteger`），在 Intel GPU 上缺乏高效 kernel，會導致編譯超過 100 秒且推論反而比 CPU 慢 10 倍以上。
 2. 改由原始 **FP32 `model.onnx`** 透過 OpenVINO 轉成 **Weight-only `INT8_SYM` (`Q8`)** 或 **`FP16`** 後，Intel UHD 內顯能以原生 GPU kernel 全速運算，而且經實測在真實中文語音上，**FP32 / FP16 / Q8 的辨識文字輸出完全一致**。
 
 ### 為什麼本工具不附帶 `ov_cache/` 快取檔？
-- OpenVINO GPU 編譯生成的 `ov_cache/*.blob` 檔案**綁定特定 CPU/GPU 硬體型號與顯示卡驅動版本**，無法跨機器通用。
-- 因此轉換腳本只會產生可攜式的 `.xml` + `.bin` + `tokens.txt`；各使用者在自己電腦首次推論時設定 `CACHE_DIR`，即可自動生成專屬於該機器的 `.blob` 快取（第二次啟動約 1 秒內載入）。
+- OpenVINO 編譯生成的 `ov_cache/*.blob` 檔案**綁定特定 CPU / GPU / NPU 硬體型號與顯示卡／NPU 驅動版本**，無法跨機器通用。
+- **使用 NPU 不需要重新轉換 ONNX**：同一份可攜式的 `.xml` + `.bin` + `tokens.txt` 可直接用於 `CPU`、`GPU` 與 `NPU`。各使用者在自己電腦首次推論時設定 `CACHE_DIR`，就會自動編譯並生成專屬於該機器的 `.blob` 快取，後續啟動直接載入、免重編譯。
 
 ---
 
@@ -58,6 +74,19 @@ python -m venv .venv
 
 # 同時轉出 Q8 與 FP16 以便對比測試
 .\.venv\Scripts\python.exe convert_sensevoice_ir.py --precision both --out-dir .\models_out
+```
+
+### 3. 在 NPU / GPU / CPU 上執行通用推論腳本（`infer_sensevoice_ir.py`）
+`infer_sensevoice_ir.py` 支援 `auto`（優先 `NPU` → `GPU` → `CPU`）、`NPU`、`GPU`、`CPU`，並預設啟用 `CACHE_DIR`、`PERFORMANCE_HINT="THROUGHPUT"`、`NPU_TURBO=True` 與 `AsyncInferQueue`。
+```powershell
+# 安裝音訊特徵套件（若輸入為 MP3/M4A 等非 16kHz WAV 格式，需系統已安裝 ffmpeg）
+.\.venv\Scripts\python.exe -m pip install kaldi-native-fbank
+
+# 自動選擇最佳裝置（NPU > GPU > CPU）
+.\.venv\Scripts\python.exe infer_sensevoice_ir.py --model .\models_out\sense_q8.xml --audio .\sample.wav --device auto
+
+# 指定使用 GPU 或 CPU，並輸出文字檔
+.\.venv\Scripts\python.exe infer_sensevoice_ir.py --model .\models_out\sense_q8.xml --audio .\sample.wav --device GPU --out .\transcript.txt
 ```
 
 ### 常用參數說明
@@ -111,7 +140,7 @@ if ov_libs.exists() and hasattr(os, "add_dll_directory"):
 core = ov.Core()
 core.set_property({"CACHE_DIR": "./ov_cache"})  # 首次執行後自動快取，下次啟動秒開
 
-device = "GPU" if "GPU" in core.available_devices else "CPU"
+device = next((d for d in ("NPU", "GPU") if d in core.available_devices), "CPU")  # 也可直接指定 "GPU" 或 "CPU"
 compiled = core.compile_model("sense_q8.xml", device)
 req = compiled.create_infer_request()
 

@@ -1,9 +1,9 @@
 # SenseVoiceSmall OpenVINO IR Converter (`Q8` / `FP16`)
 
-[繁體中文版](./README_zh.md)
+[繁體中文](./README_zh.md) | [简体中文](./README_ch.md)
 
-A standalone conversion tool for **Intel CPUs and Intel integrated GPUs (UHD / Iris Xe / Arc)** that converts the FP32 `SenseVoiceSmall` ONNX model into **Weight-only `INT8_SYM` (`Q8`)** or **`FP16`** OpenVINO IR format.  
-Designed for low-power Intel machines without a discrete NVIDIA GPU, achieving **20x–23x real-time** Chinese ASR inference speed.
+A standalone conversion tool for **Intel CPUs, Intel integrated GPUs (UHD / Iris Xe / Arc), and Intel NPUs (AI Boost)** that converts the FP32 `SenseVoiceSmall` ONNX model into **Weight-only `INT8_SYM` (`Q8`)** or **`FP16`** OpenVINO IR format.  
+Designed for Intel laptops and mini-PCs without a discrete NVIDIA GPU, achieving **20x–94x real-time** Chinese ASR inference speed.
 
 ---
 
@@ -21,13 +21,27 @@ Test audio: `333.42 seconds` (~5.5 min Mandarin tech video)
 | *Ref: `FunASR GGUF Q8 \| Vulkan`* | *`244.1 MB`* | *None* | *`36.56 s`* | *9.12x* | *`llama.cpp` Vulkan build (includes VAD & punctuation)* |
 | *Ref: `int8.onnx \| OpenVINO GPU`* | *`237 MB`* | *`104.35 s`* | *`213.07 s`* | *1.56x* | *CPU dynamic-quant ops (`DynamicQuantizeLinear`) severely bottleneck Intel iGPU* |
 
+### Additional Benchmark: Core Ultra 5 228V (CPU / Arc 130V iGPU / AI Boost NPU)
+
+Test environment: `Intel Core Ultra 5 228V` + `Intel Arc 130V GPU (16GB)` + `Intel AI Boost (NPU)`, Windows 11, OpenVINO `2026.4.1`, NNCF `3.4.0`  
+Test source audio: [`liveinlaEP_1`](https://archive.org/details/liveinlaEP_1) (*"訪談LA！｜EP1數據分析師能吃嗎？到底在幹嘛？"* from Internet Archive, `1775.74 s` / `29.60 min` Mandarin podcast, `44.1 kHz` stereo MP3 decoded to `16 kHz` mono WAV, `178` chunks of 10s; `kaldi-native-fbank` + LFR extraction took `~1.8–2.4 s`)
+
+| Model & Backend (`infer_sensevoice_ir.py`) | Mode (`AsyncInferQueue`) | Compile (1st / Cached) | Pure Inference | Speedup | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`OpenVINO Q8 IR \| NPU` (AI Boost)** | `THROUGHPUT` + `NPU_TURBO` (`8` reqs) | `24.11 s` / — | **`5.04 s`** | **352.30x** | Fastest sustained throughput (`99.57%` token match vs CPU) |
+| **`OpenVINO Q8 IR \| GPU` (Arc 130V)** | `THROUGHPUT` (`4` reqs) | `3.58 s` / `1.02 s` | **`5.33 s`** | **333.27x** | Fast compile & instant `ov_cache` reload (`99.15%` token match vs CPU) |
+| **`OpenVINO Q8 IR \| GPU` (Arc 130V)** | `LATENCY` (`1` req) | `1.02 s` (cached) | `6.42 s` | **276.47x** | Lowest single-request latency (`36.8 ms` burst per 10s chunk) |
+| **`OpenVINO Q8 IR \| CPU` (228V)** | `THROUGHPUT` (`4` reqs) | `3.56 s` / `1.67 s` | `28.14 s` | **63.11x** | Multi-stream CPU fallback (vs `95.74 s` / `18.55x` single-stream sync) |
+
+> **Why `AsyncInferQueue` + `THROUGHPUT` matters**: Running `req.infer` synchronously one chunk at a time yielded `94.33x` on NPU (`18.83 s`), `77.49x` on GPU (`22.91 s`), and `18.55x` on CPU (`95.74 s`). Switching to `PERFORMANCE_HINT="THROUGHPUT"` + `AsyncInferQueue` (and `NPU_TURBO=True` on NPU) increased throughput by **3.4x–4.3x** across all three devices. Both `Q8` and `FP16` run cleanly on `NPU`, `GPU`, and `CPU` (`99.42%` Q8-vs-FP16 token agreement on NPU).
+
 ### Why Convert from FP32 ONNX Instead of Using `int8.onnx`?
 1. Pre-quantized `model.int8.onnx` models typically use CPU-oriented dynamic quantization operators (`DynamicQuantizeLinear` / `MatMulInteger`), which lack efficient OpenCL/GPU kernels on Intel iGPUs—causing >100s compile times and >10x slower inference.
 2. Converting from the original **FP32 `model.onnx`** into **Weight-only `INT8_SYM` (`Q8`)** or **`FP16`** OpenVINO IR allows Intel UHD Graphics to run native GPU kernels at full speed. Real-world Chinese speech tests confirm identical transcription output across **FP32 / FP16 / Q8**.
 
 ### Why Are `ov_cache/` Files Not Distributed?
-- OpenVINO GPU compiled `.blob` files inside `ov_cache/` are **tied to the specific CPU/GPU hardware and graphics driver version** and are not portable across machines.
-- This tool outputs portable `.xml`, `.bin`, and `tokens.txt` files only. Each machine will automatically generate its own `ov_cache/` on first inference when `CACHE_DIR` is configured (~1s load on subsequent runs).
+- OpenVINO compiled `.blob` files inside `ov_cache/` are **tied to the specific CPU / GPU / NPU hardware and graphics/NPU driver version**, so they are not portable across machines.
+- **No ONNX re-conversion is needed for NPU**: this tool outputs portable `.xml`, `.bin`, and `tokens.txt` files that work directly across `CPU`, `GPU`, and `NPU`. Each machine will automatically compile and cache its own `ov_cache/` on first inference when `CACHE_DIR` is configured, so subsequent runs load from cache without recompiling.
 
 ---
 
@@ -61,6 +75,19 @@ python -m venv .venv
 
 # Convert both Q8 and FP16 IR for comparison
 .\.venv\Scripts\python.exe convert_sensevoice_ir.py --precision both --out-dir .\models_out
+```
+
+### 3. Run Inference on NPU / GPU / CPU (`infer_sensevoice_ir.py`)
+`infer_sensevoice_ir.py` supports `auto` (prefers `NPU` → `GPU` → `CPU`), `NPU`, `GPU`, and `CPU` with `CACHE_DIR`, `PERFORMANCE_HINT="THROUGHPUT"`, `NPU_TURBO=True`, and `AsyncInferQueue`.
+```powershell
+# Install audio feature extractor (plus ffmpeg in PATH if input is MP3/M4A)
+.\.venv\Scripts\python.exe -m pip install kaldi-native-fbank
+
+# Auto-select device (NPU > GPU > CPU)
+.\.venv\Scripts\python.exe infer_sensevoice_ir.py --model .\models_out\sense_q8.xml --audio .\sample.wav --device auto
+
+# Target GPU or CPU explicitly
+.\.venv\Scripts\python.exe infer_sensevoice_ir.py --model .\models_out\sense_q8.xml --audio .\sample.wav --device GPU --out .\transcript.txt
 ```
 
 ### CLI Options
@@ -114,7 +141,7 @@ if ov_libs.exists() and hasattr(os, "add_dll_directory"):
 core = ov.Core()
 core.set_property({"CACHE_DIR": "./ov_cache"})  # Auto-cached per machine on first run
 
-device = "GPU" if "GPU" in core.available_devices else "CPU"
+device = next((d for d in ("NPU", "GPU") if d in core.available_devices), "CPU")  # Or set "GPU" / "CPU" directly
 compiled = core.compile_model("sense_q8.xml", device)
 req = compiled.create_infer_request()
 
